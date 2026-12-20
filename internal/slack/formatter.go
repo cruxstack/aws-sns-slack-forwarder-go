@@ -52,13 +52,20 @@ func (f *Formatter) FormatMessage(msg *sns.Message) slack.MsgOption {
 		f.buildContext(msg),
 	}
 
-	// Build message with blocks and color attachment
-	return slack.MsgOptionCompose(
-		slack.MsgOptionBlocks(blocks...),
-		slack.MsgOptionAttachments(slack.Attachment{
-			Color: color,
-		}),
-	)
+	// Slack draws the color bar only beside blocks inside the attachment
+	return slack.MsgOptionAttachments(slack.Attachment{
+		Color:    color,
+		Fallback: f.buildFallback(msg),
+		Blocks:   slack.Blocks{BlockSet: blocks},
+	})
+}
+
+// buildFallback creates the plain text used in notifications
+func (f *Formatter) buildFallback(msg *sns.Message) string {
+	if msg.Subject == "" {
+		return fmt.Sprintf("SNS Alert: %s", msg.TopicName)
+	}
+	return fmt.Sprintf("SNS Alert: %s: %s", msg.TopicName, msg.Subject)
 }
 
 // buildHeader creates the header block with topic name

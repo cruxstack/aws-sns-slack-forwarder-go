@@ -1,13 +1,18 @@
 package slack
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/cruxstack/aws-sns-slack-forwarder-go/internal/sns"
+	"github.com/slack-go/slack"
 )
 
 func TestDetectSeverityColor(t *testing.T) {
@@ -312,5 +317,50 @@ func TestMaxMessageLength(t *testing.T) {
 	}
 	if MaxMessageLength > 3000 {
 		t.Error("MaxMessageLength exceeds Slack block limit")
+	}
+}
+
+func TestFormatMessageColorsBlocks(t *testing.T) {
+	msg := &sns.Message{
+		Subject:   "ERROR: Database failure",
+		Message:   "boom",
+		Timestamp: time.Date(2025, 1, 15, 10, 30, 0, 0, time.UTC),
+		TopicName: "prod-alerts",
+	}
+
+	var values url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Error(err)
+		}
+		values = r.PostForm
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	api := slack.New("token", slack.OptionAPIURL(srv.URL+"/"))
+	if _, _, err := api.PostMessage("C123", NewFormatter().FormatMessage(msg)); err != nil {
+		t.Fatal(err)
+	}
+	if values.Get("blocks") != "" {
+		t.Errorf("blocks outside the attachment lose the color bar: %s", values.Get("blocks"))
+	}
+
+	var attachments []slack.Attachment
+	if err := json.Unmarshal([]byte(values.Get("attachments")), &attachments); err != nil {
+		t.Fatal(err)
+	}
+	if len(attachments) != 1 {
+		t.Fatalf("got %d attachments, want 1", len(attachments))
+	}
+	a := attachments[0]
+	if a.Color != "#d32f2f" {
+		t.Errorf("color = %q, want #d32f2f", a.Color)
+	}
+	if len(a.Blocks.BlockSet) != 4 {
+		t.Errorf("got %d blocks in the attachment, want 4", len(a.Blocks.BlockSet))
+	}
+	if a.Fallback != "SNS Alert: prod-alerts: ERROR: Database failure" {
+		t.Errorf("fallback = %q", a.Fallback)
 	}
 }
