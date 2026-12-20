@@ -4,13 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cruxstack/aws-sns-slack-forwarder-go/internal/sns"
 	"github.com/slack-go/slack"
 )
 
 const (
-	// MaxMessageLength is the max length for message content in Slack blocks
+	// MaxMessageLength is the max length in characters (runes) for message content in Slack blocks
 	// Slack has a 3000 char limit per block, we use 2500 to leave room for formatting
 	MaxMessageLength = 2500
 
@@ -34,10 +35,7 @@ func (f *Formatter) FormatMessage(msg *sns.Message) slack.MsgOption {
 	// Format the message body
 	formattedMessage := f.formatMessageBody(msg.Message)
 
-	// Truncate if too long
-	if len(formattedMessage) > MaxMessageLength {
-		formattedMessage = f.truncateMessage(formattedMessage, MaxMessageLength)
-	}
+	formattedMessage = f.truncateMessage(formattedMessage, MaxMessageLength)
 
 	// Build Block Kit blocks
 	blocks := []slack.Block{
@@ -151,23 +149,33 @@ func (f *Formatter) formatMessageBody(message string) string {
 	return message
 }
 
-// truncateMessage truncates a message and adds a suffix indicating truncation
+// truncateMessage truncates a message to maxLen runes and adds a suffix indicating truncation
 func (f *Formatter) truncateMessage(message string, maxLen int) string {
-	// If message is within limit, return as-is
-	if len(message) <= maxLen {
+	originalLen := utf8.RuneCountInString(message)
+	if originalLen <= maxLen {
 		return message
 	}
 
-	originalLen := len(message)
 	suffix := fmt.Sprintf(TruncationSuffix, originalLen)
-	truncateAt := maxLen - len(suffix)
+	keep := maxLen - utf8.RuneCountInString(suffix)
 
-	if truncateAt < 0 {
-		truncateAt = maxLen
+	if keep < 0 {
+		keep = maxLen
 		suffix = "... (truncated)"
 	}
 
-	return message[:truncateAt] + suffix
+	return runePrefix(message, keep) + suffix
+}
+
+// runePrefix returns the first n runes of s
+func runePrefix(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
+	}
+	return s
 }
 
 // detectSeverityColor determines the color based on subject keywords
