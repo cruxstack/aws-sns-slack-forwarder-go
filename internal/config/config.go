@@ -8,18 +8,23 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 )
 
-var (
-	ssmClientOnce sync.Once
-	ssmClient     *ssm.Client
-	ssmClientErr  error
-)
+type ssmAPI interface {
+	GetParameter(ctx context.Context, params *ssm.GetParameterInput, optFns ...func(*ssm.Options)) (*ssm.GetParameterOutput, error)
+}
+
+var newSSMClient = func(ctx context.Context, region string) (ssmAPI, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	if err != nil {
+		return nil, fmt.Errorf("failed to load AWS config: %w", err)
+	}
+	return ssm.NewFromConfig(cfg), nil
+}
 
 // Config holds the application configuration
 type Config struct {
@@ -213,47 +218,27 @@ func isSSMArn(value string) bool {
 	return strings.HasPrefix(value, "arn:aws:ssm:")
 }
 
-// getSSMParameter fetches a parameter from SSM Parameter Store
+// getSSMParameter fetches a parameter from SSM Parameter Store in the ARN's region
 func getSSMParameter(ctx context.Context, arn string) (string, error) {
-	// Initialize SSM client lazily
-	ssmClientOnce.Do(func() {
-		// Parse ARN to extract region
-		// Format: arn:aws:ssm:REGION:ACCOUNT:parameter/path/to/param
-		parts := strings.Split(arn, ":")
-		if len(parts) < 6 {
-			ssmClientErr = fmt.Errorf("invalid SSM ARN format: %s", arn)
-			return
-		}
-
-		region := parts[3]
-
-		cfg, err := awsconfig.LoadDefaultConfig(ctx,
-			awsconfig.WithRegion(region))
-		if err != nil {
-			ssmClientErr = fmt.Errorf("failed to load AWS config: %w", err)
-			return
-		}
-
-		ssmClient = ssm.NewFromConfig(cfg)
-	})
-
-	if ssmClientErr != nil {
-		return "", ssmClientErr
-	}
-
-	// Extract parameter name from ARN
-	parts := strings.Split(arn, ":")
+	// Format: arn:aws:ssm:REGION:ACCOUNT:parameter/path/to/param
+	parts := strings.SplitN(arn, ":", 6)
 	if len(parts) < 6 {
 		return "", fmt.Errorf("invalid SSM ARN format: %s", arn)
 	}
-	paramName := strings.TrimPrefix(strings.Join(parts[5:], ":"), "parameter")
+
+	client, err := newSSMClient(ctx, parts[3])
+	if err != nil {
+		return "", err
+	}
+
+	paramName := strings.TrimPrefix(parts[5], "parameter")
 	// Fetch parameter with decryption
 	input := &ssm.GetParameterInput{
 		Name:           aws.String(paramName),
 		WithDecryption: aws.Bool(true),
 	}
 
-	result, err := ssmClient.GetParameter(ctx, input)
+	result, err := client.GetParameter(ctx, input)
 	if err != nil {
 		return "", fmt.Errorf("failed to get SSM parameter: %w", err)
 	}

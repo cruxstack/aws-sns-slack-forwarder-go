@@ -1,9 +1,11 @@
 package slack
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cruxstack/aws-sns-slack-forwarder-go/internal/sns"
 )
@@ -185,6 +187,27 @@ func TestTruncateMessage(t *testing.T) {
 			wantLen:    100,
 			wantSuffix: true,
 		},
+		{
+			name:       "multi-byte within max runes",
+			message:    strings.Repeat("é", 100),
+			maxLen:     100,
+			wantLen:    100,
+			wantSuffix: false,
+		},
+		{
+			name:       "multi-byte truncated on rune boundary",
+			message:    strings.Repeat("日本語", 100),
+			maxLen:     100,
+			wantLen:    100,
+			wantSuffix: true,
+		},
+		{
+			name:       "emoji truncated on rune boundary",
+			message:    "a" + strings.Repeat("🔥", 200),
+			maxLen:     100,
+			wantLen:    100,
+			wantSuffix: true,
+		},
 	}
 
 	f := NewFormatter()
@@ -192,16 +215,21 @@ func TestTruncateMessage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := f.truncateMessage(tt.message, tt.maxLen)
 
-			if len(got) != tt.wantLen {
-				t.Errorf("truncateMessage() length = %d, want %d", len(got), tt.wantLen)
+			if !utf8.ValidString(got) {
+				t.Errorf("truncateMessage() returned invalid UTF-8: %q", got)
+			}
+
+			if n := utf8.RuneCountInString(got); n != tt.wantLen {
+				t.Errorf("truncateMessage() length = %d runes, want %d", n, tt.wantLen)
 			}
 
 			if tt.wantSuffix {
 				if !strings.Contains(got, "truncated") {
 					t.Error("expected truncation notice in message")
 				}
-				if !strings.Contains(got, "original length:") {
-					t.Error("expected original length indicator")
+				wantOrig := fmt.Sprintf("original length: %d characters", utf8.RuneCountInString(tt.message))
+				if !strings.Contains(got, wantOrig) {
+					t.Errorf("expected %q in message", wantOrig)
 				}
 			}
 		})
